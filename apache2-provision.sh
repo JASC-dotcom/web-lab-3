@@ -1,4 +1,21 @@
 #
+# Install and configure UFW firewall (SSH, HTTP, and HTTPS)
+#
+
+apt-get update
+apt-get install -y ufw
+ufw allow ssh
+ufw allow 80/tcp
+ufw allow 443/tcp
+ufw --force enable
+
+#
+# Enable Apache SSL module
+#
+
+a2enmod ssl
+
+#
 # Copiar ficheros de configuración de apache2 que incluyen:
 #
 # - apache2.conf,
