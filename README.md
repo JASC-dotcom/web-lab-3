@@ -7,7 +7,7 @@ Repositorio del laboratorio de seguridad web sobre Debian 12 (`mercurio.olimpo.t
 | Documento | Contenido |
 |---|---|
 | [`doc/README.md`](doc/README.md) | Índice general de la memoria de prácticas y evidencias |
-| [`doc/01-ufw-and-ssl-module.md`](doc/01-ufw-and-ssl-module.md) | Instalación y reglas de UFW (`22`, `80`, `443`) y activación de `mod_ssl` |
+| [`doc/01-ufw-and-ssl-module.md`](doc/01-firewall-and-ssl-module.md) | Instalación y reglas de UFW (`22`, `80`, `443`) y activación de `mod_ssl` |
 | [`doc/02-ssl-certificates.md`](doc/02-ssl-certificates.md) | Configuración `olimpo.cnf`, generación del certificado X.509 con SAN y permisos |
 | [`doc/03-apolo-https.md`](doc/03-apolo-https.md) | VirtualHost `:443` y redirección `:80` $\rightarrow$ `:443` para `apolo.olimpo.test` |
 | [`doc/04-atenea-https.md`](doc/04-atenea-https.md) | VirtualHost `:443` (`Options -Indexes`) y redirección para `atenea.olimpo.test` |
