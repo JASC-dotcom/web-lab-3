@@ -1,1 +1,1 @@
-# web-lab-3
+# HTTP Lab 3: Secure Web Access (HTTPS) / Author: Jose Antonio Santiago Cabrera
