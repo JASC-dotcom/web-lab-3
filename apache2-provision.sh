@@ -3,7 +3,7 @@
 #
 
 apt-get update
-apt-get install -y ufw
+apt-get install -y ufw openssl ssl-cert
 ufw allow ssh
 ufw allow 80/tcp
 ufw allow 443/tcp
@@ -14,6 +14,22 @@ ufw --force enable
 #
 
 a2enmod ssl
+
+#
+# Generate self-signed SSL certificate with SAN (*.olimpo.test) if not present
+#
+
+if [ ! -f /etc/ssl/certs/olimpo.test.crt ]; then
+  openssl req -x509 -nodes -days 365 -newkey rsa:2048 \
+    -keyout /etc/ssl/private/olimpo.test.key \
+    -out /etc/ssl/certs/olimpo.test.crt \
+    -config /vagrant/files/mercurio.olimpo.test/olimpo.cnf
+fi
+
+chown root:ssl-cert /etc/ssl/private/olimpo.test.key
+chmod 640 /etc/ssl/private/olimpo.test.key
+chown root:root /etc/ssl/certs/olimpo.test.crt
+chmod 644 /etc/ssl/certs/olimpo.test.crt
 
 #
 # Copiar ficheros de configuración de apache2 que incluyen:
