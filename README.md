@@ -1,542 +1,572 @@
-# Web Lab 3 — Acceso web seguro mediante HTTPS / Autor: Jose Antonio Santiago Cabrera
+# DHCP Práctica A — Servidor DHCP, router y NAT en Linux / Autor: José Antonio Santiago Cabrera
 
-Repositorio del laboratorio de seguridad web sobre Debian 12 (`mercurio.olimpo.test`) y BIND9 (`ns1.olimpo.test`). Incluye la configuración del cortafuegos UFW, la generación de certificados autofirmados con extensión SAN mediante OpenSSL, la configuración de VirtualHosts HTTPS en Apache (`apolo.olimpo.test` y `atenea.olimpo.test`), la redirección automática desde HTTP (`80`) hacia HTTPS (`443`), el aprovisionamiento automatizado con Vagrant y las pruebas funcionales con Hurl.
+Repositorio de la práctica de configuración automática de red con el servidor ISC DHCP (`isc-dhcp-server`) sobre Debian 12, desplegado con Vagrant y VirtualBox. Incluye un servidor (`server`) conectado a una red pública y a una red interna (`intnet`, `192.168.57.0/24`), un cliente con concesión dinámica (`c1`), un cliente con IP fija reservada por MAC (`printer`), el enrutamiento con NAT para que la red interna salga a la red pública y la automatización completa con `server.sh` y `client.sh`: tras un `vagrant up` todo queda instalado, configurado y funcionando.
 
 ## Documentación detallada (`doc/`)
 
 | Documento | Contenido |
 |---|---|
-| [`doc/README.md`](doc/README.md) | Índice general de la memoria de prácticas y evidencias |
-| [`doc/01-ufw-and-ssl-module.md`](doc/01-firewall-and-ssl-module.md) | Instalación y reglas de UFW (`22`, `80`, `443`) y activación de `mod_ssl` |
-| [`doc/02-ssl-certificates.md`](doc/02-ssl-certificates.md) | Configuración `olimpo.cnf`, generación del certificado X.509 con SAN y permisos |
-| [`doc/03-apolo-https.md`](doc/03-apolo-https.md) | VirtualHost `:443` y redirección `:80` $\rightarrow$ `:443` para `apolo.olimpo.test` |
-| [`doc/04-atenea-https.md`](doc/04-atenea-https.md) | VirtualHost `:443` (`Options -Indexes`) y redirección para `atenea.olimpo.test` |
-| [`doc/05-hurl-tests.md`](doc/05-hurl-tests.md) | Batería de pruebas automatizadas (`weblab-3.hurl`) |
-| [`doc/06-automation.md`](doc/06-automation.md) | Automatización del despliegue mediante `apache2-provision.sh` |
-| [`doc/07-final-deployment.md`](doc/07-final-deployment.md) | Validación completa desde cero (`vagrant destroy -f` + `vagrant up`) |
+| [`doc/01-server-interfaces.md`](doc/01-server-interfaces.md) | Interfaces del servidor, instalación de `isc-dhcp-server` y error inicial esperado |
+| [`doc/02-dhcp-config.md`](doc/02-dhcp-config.md) | Configuración global y de la subred, comprobación de sintaxis y puerto UDP 67 |
+| [`doc/03-client-c1.md`](doc/03-client-c1.md) | Concesión dinámica de `c1`, mensajes DHCP en el log y base de datos de concesiones |
+| [`doc/04-printer-fixed-ip.md`](doc/04-printer-fixed-ip.md) | Reserva de IP fija por MAC para `printer` |
+| [`doc/05-routing-nat.md`](doc/05-routing-nat.md) | IP forwarding, regla NAT y rutas por defecto de los clientes |
 
 ## Arranque rápido
 
 ```powershell
 vagrant validate
 vagrant up
-hurl --test --insecure weblab-3.hurl
+vagrant ssh c1 -c "ip a show eth1; ping -c 3 8.8.8.8"
 ```
 
 ---
 
 ## Índice de la guía de referencia (Examen)
 
-1. [Topología, red y nombres DNS](#1-topología-red-y-nombres-dns)
-2. [Estructura del proyecto](#2-estructura-del-proyecto)
-3. [Gestión de máquinas con Vagrant](#3-gestión-de-máquinas-con-vagrant)
-4. [Comprobaciones previas: DNS (BIND9) y Apache HTTP](#4-comprobaciones-previas-dns-bind9-y-apache-http)
-5. [Configuración del cortafuegos UFW](#5-configuración-del-cortafuegos-ufw)
-6. [Generación del certificado autofirmado con OpenSSL y SAN](#6-generación-del-certificado-autofirmado-con-openssl-y-san)
-7. [Protección de clave privada y certificado](#7-protección-de-clave-privada-y-certificado)
-8. [Configuración de Apache para HTTPS (`mod_ssl` y VirtualHosts `:443`)](#8-configuración-de-apache-para-https-mod_ssl-y-virtualhosts-443)
-9. [Redirección automática de HTTP (`80`) a HTTPS (`443`)](#9-redirección-automática-de-http-80-a-https-443)
-10. [Validación con `curl`, Hurl y navegador](#10-validación-con-curl-hurl-y-navegador)
-11. [Automatización completa (`apache2-provision.sh`)](#11-automatización-completa-apache2-provisionsh)
-12. [Diagnóstico rápido de errores](#12-diagnóstico-rápido-de-errores)
-13. [Chuleta de comandos por máquina](#13-chuleta-de-comandos-por-máquina)
+1. [Conceptos clave de DHCP](#1-conceptos-clave-de-dhcp)
+2. [Topología, red y servicios](#2-topología-red-y-servicios)
+3. [Estructura del proyecto](#3-estructura-del-proyecto)
+4. [Gestión de máquinas con Vagrant](#4-gestión-de-máquinas-con-vagrant)
+5. [Instalación del servicio y elección de la interfaz](#5-instalación-del-servicio-y-elección-de-la-interfaz)
+6. [Configuración de `dhcpd.conf` (globales y subred)](#6-configuración-de-dhcpdconf-globales-y-subred)
+7. [Cliente `c1`: concesión dinámica](#7-cliente-c1-concesión-dinámica)
+8. [Cliente `printer`: IP fija por MAC](#8-cliente-printer-ip-fija-por-mac)
+9. [Enrutamiento y NAT](#9-enrutamiento-y-nat)
+10. [Automatización completa (`server.sh` y `client.sh`)](#10-automatización-completa-serversh-y-clientsh)
+11. [Diagnóstico rápido de errores](#11-diagnóstico-rápido-de-errores)
+12. [Chuleta de comandos por máquina](#12-chuleta-de-comandos-por-máquina)
 
 ---
 
-## 1. Topología, red y nombres DNS
+## 1. Conceptos clave de DHCP
 
-El entorno consta de dos máquinas virtuales Debian 12 conectadas en red privada (`192.168.57.0/24`):
+**DHCP** (*Dynamic Host Configuration Protocol*) es un protocolo de la capa de aplicación que permite a los equipos obtener automáticamente su configuración de red: IP, máscara, puerta de enlace, servidores DNS, dominio, etc. Funciona sobre UDP con el modelo cliente-servidor.
 
-| Máquina Vagrant | Hostname | IP | Servicio | Función |
-|---|---|---:|---|---|
-| `dns` | `ns1.olimpo.test` | `192.168.57.10` | BIND9 (`named`) | Servidor DNS autoritativo de `olimpo.test` |
-| `web` | `mercurio.olimpo.test` | `192.168.57.11` | Apache2 + UFW | Servidor web HTTP/HTTPS |
+| Elemento | Detalle |
+|---|---|
+| Puerto del servidor | `67/UDP` |
+| Puerto del cliente | `68/UDP` |
+| Servidor en Linux | ISC DHCP (`isc-dhcp-server`), demonio `dhcpd` |
+| Configuración | `/etc/dhcp/dhcpd.conf` |
+| Interfaz de escucha | `/etc/default/isc-dhcp-server` (`INTERFACESv4`) |
+| Concesiones | `/var/lib/dhcp/dhcpd.leases` |
+| Registro | `/var/log/syslog` y `journalctl -u isc-dhcp-server` |
 
-### Registros DNS de la zona `olimpo.test`
+### 1.1. Proceso DORA (obtención de una concesión)
 
-```dns
-mercurio  IN  A      192.168.57.11
-apolo     IN  CNAME  mercurio
-atenea    IN  CNAME  mercurio
-```
+| Paso | Mensaje | Quién lo envía | Qué hace |
+|---|---|---|---|
+| 1 | `DHCPDISCOVER` | Cliente (broadcast `255.255.255.255`) | Busca servidores DHCP en la red |
+| 2 | `DHCPOFFER` | Servidor | Ofrece una IP, máscara, tiempo de concesión… |
+| 3 | `DHCPREQUEST` | Cliente (broadcast) | Acepta una de las ofertas |
+| 4 | `DHCPACK` / `DHCPNAK` | Servidor | Confirma la concesión o la rechaza |
 
-### Puertos implicados
+Otros mensajes: `DHCPRELEASE` (el cliente libera su IP), `DHCPDECLINE` (la IP ofrecida ya está en uso).
 
-| Puerto | Protocolo | Servicio | Función |
-|---:|---|---|---|
-| `22` | TCP | SSH | Acceso administrativo (`vagrant ssh`) |
-| `53` | TCP/UDP | DNS | Resolución de nombres en `ns1.olimpo.test` |
-| `80` | TCP | HTTP | Recibe peticiones sin cifrar y devuelve `302 Found` hacia HTTPS |
-| `443` | TCP | HTTPS | Sirve el contenido cifrado mediante TLS (distingue sitios por SNI) |
+### 1.2. Tipos de asignación
+
+* **Dinámica:** el servidor presta una IP de un rango durante un tiempo de concesión (`c1`).
+* **Estática (reserva):** el servidor da siempre la misma IP a una MAC concreta (`printer`).
+* **Automática:** IP permanente la primera vez (en la práctica, una concesión muy larga).
+
+### 1.3. Tiempo de concesión y renovación
+
+* El cliente intenta renovar al **50 %** del tiempo de concesión y, si no lo consigue, de nuevo al **87,5 %**.
+* Si la concesión caduca sin renovarse, el servidor libera la IP.
+* Si no hay servidor DHCP, el cliente puede autoasignarse una IP `169.254.x.x` (APIPA en Windows).
+
+### 1.4. Seguridad
+
+DHCP no tiene autenticación, por lo que es vulnerable a servidores falsos (*DHCP spoofing*), agotamiento del rango (denegación de servicio) y ataques de *hombre en medio*. En los switches se protege con **DHCP snooping** (puertos de confianza).
 
 ---
 
-## 2. Estructura del proyecto
+## 2. Topología, red y servicios
+
+Tres máquinas virtuales Debian 12 (`debian/bookworm64`). El adaptador `eth0` de cada máquina es el NAT que usa Vagrant para `vagrant ssh`.
 
 ```text
-web-lab-3/
-├── Vagrantfile
-├── README.md
-├── apache2-provision.sh
-├── weblab-3.hurl
-├── doc/
-│   └── ...
-└── files/
-    ├── apolo.olimpo.test/
-    │   ├── apolo.html
-    │   ├── apolo1.txt
-    │   ├── apolo2.txt
-    │   └── messages/404.html
-    ├── atenea.olimpo.test/
-    │   ├── atenea.html
-    │   ├── atenea1.txt
-    │   ├── atenea2.txt
-    │   └── messages/404.html
-    ├── mercurio.olimpo.test/
-    │   ├── apache2.conf
-    │   ├── resolv.conf
-    │   ├── olimpo.cnf
-    │   ├── apolo.olimpo.test.conf
-    │   ├── apolo.olimpo.test.ssl.conf
-    │   ├── atenea.olimpo.test.conf
-    │   └── atenea.olimpo.test.ssl.conf
-    └── ns1.olimpo.test/
-        ├── named
-        ├── named.conf.local
-        ├── named.conf.options
-        ├── olimpo.test.dns
-        ├── 192.168.57.dns
-        └── resolv.conf
+        Red pública (aula / casa)
+                  │
+             eth1 │ DHCP
+          ┌───────┴───────┐
+          │    server     │  Servidor DHCP, router y NAT
+          └───────┬───────┘
+             eth2 │ 192.168.57.10/24
+                  │
+   ───────────────┴───────────────  intnet (192.168.57.0/24)
+          │                 │
+     eth1 │ DHCP       eth1 │ DHCP (MAC 08:00:27:AA:BB:01)
+     ┌────┴────┐       ┌────┴────┐
+     │   c1    │       │ printer │
+     └─────────┘       └─────────┘
 ```
 
-> **Importante en Windows:** Guarda todos los archivos `.sh`, `.conf`, `.cnf` y `.hurl` con finales de línea **LF** (Unix) y nunca CRLF. Al editar archivos `.conf` o Markdown, verifica que las URLs estén en texto plano (`https://apolo.olimpo.test/`) y no formateadas como enlaces Markdown (`[url](url)`).
+| Máquina Vagrant | Hostname | IP en `intnet` | Servicios | Función |
+|---|---|---:|---|---|
+| `server` | `server` | `192.168.57.10` (fija) | `isc-dhcp-server`, `iptables` | Servidor DHCP, router y NAT |
+| `c1` | `c1` | `192.168.57.20` – `192.168.57.50` | Cliente DHCP | Cliente con concesión dinámica |
+| `printer` | `printer` | `192.168.57.111` | Cliente DHCP | Cliente con reserva por MAC |
+
+### Datos que reparte el servidor
+
+| Parámetro | Valor |
+|---|---|
+| Tiempo de concesión por defecto | `86400` s (1 día) |
+| Tiempo de concesión máximo | `691200` s (8 días) |
+| Dominio | `joseantonio.test` |
+| Servidores DNS | `10.0.0.2`, `4.4.4.4` |
+| Rango dinámico | `192.168.57.20` – `192.168.57.50` |
+| Puerta de enlace | `192.168.57.10` |
+| Broadcast | `192.168.57.255` |
+| Reserva `printer` | `192.168.57.111`, concesión de 2 horas (`7200` s) |
 
 ---
 
-## 3. Gestión de máquinas con Vagrant
+## 3. Estructura del proyecto
 
-Desde PowerShell en la carpeta raíz del proyecto:
+```text
+dhcp-practica-a/
+├── Vagrantfile              # Definición de server, c1 y printer
+├── README.md
+├── .gitignore               # Excluye .vagrant/
+├── server.sh                # Aprovisionamiento del servidor
+├── client.sh                # Aprovisionamiento de los clientes
+├── config/
+│   ├── dhcpd.conf           # -> /etc/dhcp/dhcpd.conf
+│   ├── dhcpd.conf.bak       # Copia del fichero original del paquete
+│   └── isc-dhcp-server      # -> /etc/default/isc-dhcp-server
+└── doc/
+    └── ...                  # Evidencias de cada checkpoint (comandos y salidas en texto)
+```
+
+> **Regla crítica en Windows:** guarda `server.sh`, `client.sh` y los ficheros de `config/` en **UTF-8 con finales de línea LF**. Con CRLF, bash falla con errores como `$'\r': command not found` y `dhcpd` no entiende el fichero.
+
+---
+
+## 4. Gestión de máquinas con Vagrant
+
+### 4.1. Antes de arrancar
+
+1. En el `Vagrantfile`, cambia `bridge: "eth0"` por el nombre del adaptador de red de tu equipo (por ejemplo `Ethernet` o `enp3s0`).
+2. En `server.sh`, pon en `PUBLIC_GW` la puerta de enlace de tu red pública (la del router del aula o de casa, por ejemplo `192.168.1.1`). En Windows la ves con `ipconfig`.
+
+### 4.2. Vagrantfile
+
+```ruby
+Vagrant.configure("2") do |config|
+  config.vm.box = "debian/bookworm64"
+
+  config.vm.define "server" do |srv|
+    srv.vm.hostname = "server"
+    srv.vm.network "public_network", bridge: "eth0"   # Adaptador de red del host
+    srv.vm.network "private_network",
+      ip: "192.168.57.10",
+      virtualbox__intnet: "intnet"
+    srv.vm.provision "shell", path: "server.sh"
+  end
+
+  config.vm.define "c1" do |c1|
+    c1.vm.hostname = "c1"
+    c1.vm.network "private_network",
+      type: "dhcp",
+      virtualbox__intnet: "intnet"
+    c1.vm.provision "shell", path: "client.sh"
+  end
+
+  config.vm.define "printer" do |p|
+    p.vm.hostname = "printer"
+    p.vm.network "private_network",
+      mac: "080027AABB01",
+      type: "dhcp",
+      virtualbox__intnet: "intnet"
+    p.vm.provision "shell", path: "client.sh"
+  end
+end
+```
+
+* `public_network` con `bridge`: adaptador puente a la red física, sin que Vagrant pregunte cuál usar.
+* `virtualbox__intnet: "intnet"`: red interna de VirtualBox; las máquinas se ven entre ellas, pero no desde el host.
+* `mac: "080027AABB01"`: MAC fija de `printer` (en Vagrant sin `:`; en `dhcpd.conf` con `:`).
+
+### 4.3. Comandos
+
+Desde PowerShell en la raíz del proyecto:
 
 ```powershell
-vagrant validate          # Comprobar sintaxis del Vagrantfile
-vagrant up                # Levantar y aprovisionar dns y web
-vagrant status            # Ver estado de las máquinas
-vagrant ssh dns           # Entrar por SSH a ns1.olimpo.test
-vagrant ssh web           # Entrar por SSH a mercurio.olimpo.test
-vagrant provision web     # Re-ejecutar solo el aprovisionamiento del servidor web
-vagrant provision dns     # Re-ejecutar solo el aprovisionamiento del servidor DNS
-vagrant halt              # Apagar las máquinas sin borrarlas
-vagrant destroy -f        # Eliminar las máquinas por completo (pruebas desde cero)
+vagrant validate            # Validar sintaxis del Vagrantfile
+vagrant up                  # Levantar y aprovisionar server, c1 y printer (en ese orden)
+vagrant status              # Consultar estado de las VMs
+vagrant ssh server          # Conectar por SSH al servidor
+vagrant ssh c1              # Conectar por SSH al cliente c1
+vagrant ssh printer         # Conectar por SSH a printer
+vagrant provision server    # Re-ejecutar solo el aprovisionamiento del servidor
+vagrant reload --provision  # Reiniciar y volver a aplicar rutas y NAT
+vagrant destroy -f          # Eliminar las máquinas para probar desde cero
 ```
+
+> El servidor debe arrancar **antes** que los clientes para que estos reciban su IP. `vagrant up` sin argumentos respeta el orden del `Vagrantfile`.
 
 ---
 
-## 4. Comprobaciones previas: DNS (BIND9) y Apache HTTP
+## 5. Instalación del servicio y elección de la interfaz
 
-### 4.1. En `dns` (`ns1.olimpo.test`)
-
-```bash
-sudo systemctl status named
-sudo named-checkconf
-sudo named-checkzone olimpo.test /var/lib/bind/olimpo.test.dns
-sudo named-checkzone 57.168.192.in-addr.arpa /var/lib/bind/192.168.57.dns
-```
-
-### 4.2. Resolución DNS desde `web` (`mercurio.olimpo.test`)
-
-El fichero `/etc/resolv.conf` de `mercurio` debe consultar primero a `192.168.57.10`:
-
-```conf
-domain olimpo.test
-search olimpo.test
-nameserver 192.168.57.10
-nameserver 10.0.2.3
-```
-
-Comprobar resolución:
+### 5.1. Comprobar las interfaces
 
 ```bash
-dig apolo.olimpo.test +short
-dig atenea.olimpo.test +short
+ip a
+ip link
 ```
 
-Ambos deben devolver `mercurio.olimpo.test.` y `192.168.57.11`.
+`eth2` debe tener `192.168.57.10/24` (red `intnet`) y `eth1` una IP de la red pública.
 
-### 4.3. Estado inicial de Apache en `web`
-
-```bash
-sudo systemctl status apache2
-sudo apache2ctl -S
-sudo apache2ctl configtest
-```
-
----
-
-## 5. Configuración del cortafuegos UFW
-
-En Debian 12 se abren explícitamente los puertos TCP `22`, `80` y `443` para evitar depender de perfiles de aplicación de Ubuntu:
+### 5.2. Instalar el servicio
 
 ```bash
 sudo apt-get update
-sudo apt-get install -y ufw
-sudo ufw allow ssh
-sudo ufw allow 80/tcp
-sudo ufw allow 443/tcp
-sudo ufw --force enable
-sudo ufw status verbose
+sudo apt-get install -y isc-dhcp-server
+dpkg -l | grep isc-dhcp-server
 ```
 
-La salida debe mostrar `Status: active` con `22/tcp`, `80/tcp` y `443/tcp` en `ALLOW IN`.
+> Tras la instalación el servicio intenta arrancar y **falla**: es lo esperado, porque todavía no hay ninguna declaración `subnet` para la interfaz.
+
+```bash
+sudo systemctl status isc-dhcp-server.service
+sudo journalctl -xeu isc-dhcp-server.service
+```
+
+El log muestra `No subnet declaration for eth2 (192.168.57.10)` y `Not configured to listen on any interfaces!`.
+
+### 5.3. Interfaz de escucha (`/etc/default/isc-dhcp-server`)
+
+```bash
+INTERFACESv4="eth2"
+INTERFACESv6=""
+```
+
+Solo escucha en la red interna: así el servidor no reparte IPs en la red del aula. Si hubiera varias interfaces, se separan con espacios (`"eth1 eth2"`).
+
+### 5.4. Copia de seguridad antes de modificar
+
+```bash
+sudo cp /etc/dhcp/dhcpd.conf /etc/dhcp/dhcpd.conf.bak
+```
 
 ---
 
-## 6. Generación del certificado autofirmado con OpenSSL y SAN
+## 6. Configuración de `dhcpd.conf` (globales y subred)
 
-### 6.1. Conceptos clave
+### 6.1. Fichero completo (`config/dhcpd.conf`)
 
-* **Certificado autofirmado:** firmado por la propia clave privada del servidor en lugar de una CA pública. Cifra el tráfico mediante TLS, pero los navegadores muestran una advertencia de confianza al no reconocer al emisor.
-* **SAN (`Subject Alternative Name`):** extensión obligatoria en navegadores modernos para validar el nombre del servidor. Al incluir `*.olimpo.test` y `olimpo.test`, un mismo certificado sirve tanto para `apolo.olimpo.test` como para `atenea.olimpo.test` gracias a **SNI (Server Name Indication)**.
-* **`-nodes`:** guarda la clave privada sin contraseña para que Apache pueda arrancar y recargarse sin intervención manual.
+```conf
+# Globals
+default-lease-time 86400;   # 1 día
+max-lease-time 691200;      # 8 días
+option domain-name "joseantonio.test";
+option domain-name-servers 10.0.0.2, 4.4.4.4;
+authoritative;
 
-### 6.2. Fichero `files/mercurio.olimpo.test/olimpo.cnf`
+# Subnet
+subnet 192.168.57.0 netmask 255.255.255.0 {
+  range 192.168.57.20 192.168.57.50;
+  option routers 192.168.57.10;
+  option subnet-mask 255.255.255.0;
+  option broadcast-address 192.168.57.255;
+}
 
-```ini
-[ req ]
-default_bits       = 2048
-default_keyfile    = /etc/ssl/private/olimpo.test.key
-distinguished_name = req_distinguished_name
-x509_extensions    = v3_req
-prompt             = no
-
-[ req_distinguished_name ]
-countryName            = ES
-stateOrProvinceName    = Andalucia
-localityName           = Granada
-organizationName       = Olimpo SA
-organizationalUnitName = OlimpoDev
-commonName             = *.olimpo.test
-emailAddress           = webmaster@olimpo.test
-
-[ v3_req ]
-basicConstraints = CA:FALSE
-keyUsage         = nonRepudiation, digitalSignature, keyEncipherment
-subjectAltName   = @alt_names
-
-[ alt_names ]
-DNS.1 = *.olimpo.test
-DNS.2 = olimpo.test
+# Printer
+host printer {
+  hardware ethernet 08:00:27:AA:BB:01;
+  fixed-address 192.168.57.111;
+  default-lease-time 7200;
+}
 ```
 
-### 6.3. Generar el certificado y comprobar el SAN
+### 6.2. Directivas principales
+
+| Directiva | Significado |
+|---|---|
+| `default-lease-time` | Concesión por defecto, en segundos, si el cliente no pide otra |
+| `max-lease-time` | Concesión máxima que puede conseguir un cliente |
+| `option domain-name` | Dominio DNS que recibe el cliente |
+| `option domain-name-servers` | Servidores DNS, en orden de preferencia |
+| `authoritative` | El servidor responde `DHCPNAK` a peticiones con IPs que no son de su red |
+| `subnet … netmask …` | Declara una subred (obligatoria para cada red a la que está conectado y da servicio) |
+| `range` | Rango de IPs dinámicas |
+| `option routers` | Puerta de enlace |
+| `host` + `hardware ethernet` + `fixed-address` | Reserva de IP para una MAC concreta |
+
+> **Prioridad de las opciones:** de lo más global a lo más específico. Un valor dentro de `host` sobrescribe al de `subnet`, y este al global.
+
+### 6.3. Comprobar y arrancar
 
 ```bash
-sudo apt-get install -y openssl ssl-cert
-
-sudo openssl req -x509 -nodes -days 365 -newkey rsa:2048 \
-  -keyout /etc/ssl/private/olimpo.test.key \
-  -out /etc/ssl/certs/olimpo.test.crt \
-  -config /vagrant/files/mercurio.olimpo.test/olimpo.cnf
-
-sudo openssl x509 -in /etc/ssl/certs/olimpo.test.crt -noout -text | grep -A 2 "Subject Alternative Name"
+sudo dhcpd -t                                     # Comprobar la sintaxis
+sudo systemctl restart isc-dhcp-server.service
+sudo systemctl status isc-dhcp-server.service     # active (running)
+sudo ss -lun                                      # Debe aparecer 0.0.0.0:67
+sudo dhcpd -d                                     # (Opcional) ejecutar en primer plano mostrando el log
 ```
 
-Salida esperada:
+---
+
+## 7. Cliente `c1`: concesión dinámica
+
+### 7.1. Liberar y renovar la IP
+
+```bash
+sudo dhclient -r eth1      # Liberar (DHCPRELEASE)
+sudo dhclient -v eth1      # Pedir una nueva concesión mostrando el proceso DORA
+ip a show eth1
+```
+
+Salida esperada de `dhclient -v`:
 
 ```text
-X509v3 Subject Alternative Name:
-    DNS:*.olimpo.test, DNS:olimpo.test
+DHCPDISCOVER on eth1 to 255.255.255.255 port 67 interval 3
+DHCPOFFER of 192.168.57.20 from 192.168.57.10
+DHCPREQUEST for 192.168.57.20 on eth1 to 255.255.255.255 port 67
+DHCPACK of 192.168.57.20 from 192.168.57.10
+bound to 192.168.57.20 -- renewal in ... seconds.
+```
+
+También se puede reiniciar la interfaz con `sudo ifdown eth1 && sudo ifup eth1`.
+
+### 7.2. Mensajes en el log del servidor
+
+```bash
+sudo grep -a dhcpd /var/log/syslog | tail -n 20
+```
+
+Deben verse las cuatro líneas `DHCPDISCOVER`, `DHCPOFFER`, `DHCPREQUEST` y `DHCPACK` con la MAC de `c1`.
+
+### 7.3. Base de datos de concesiones
+
+```bash
+sudo cat /var/lib/dhcp/dhcpd.leases
+```
+
+```text
+lease 192.168.57.20 {
+  starts 4 2026/10/08 11:00:06;
+  ends 5 2026/10/09 11:00:06;
+  binding state active;
+  hardware ethernet 08:00:27:aa:b4:92;
+  client-hostname "c1";
+}
+```
+
+`ends` es `starts` + 1 día (`default-lease-time 86400`).
+
+---
+
+## 8. Cliente `printer`: IP fija por MAC
+
+### 8.1. Reserva en `dhcpd.conf`
+
+```conf
+host printer {
+  hardware ethernet 08:00:27:AA:BB:01;
+  fixed-address 192.168.57.111;
+  default-lease-time 7200;
+}
+```
+
+* La MAC se escribe con `:` entre cada pareja de dígitos (también para equipos Windows).
+* `192.168.57.111` está **fuera** del rango dinámico, así nunca se la dan a otro cliente.
+* `default-lease-time 7200` solo afecta a `printer`; el resto de clientes sigue con 1 día.
+
+### 8.2. Comprobar
+
+En el servidor:
+
+```bash
+sudo dhcpd -t
+sudo systemctl restart isc-dhcp-server.service
+```
+
+En `printer`:
+
+```bash
+sudo dhclient -r eth1
+sudo dhclient -v eth1      # DHCPACK of 192.168.57.111
+ip a show eth1
+```
+
+En `c1` (sigue recibiendo una IP del rango dinámico):
+
+```bash
+ip a show eth1
 ```
 
 ---
 
-## 7. Protección de clave privada y certificado
+## 9. Enrutamiento y NAT
+
+El servidor hace de router entre `intnet` y la red pública, y traduce las IPs privadas (NAT) para que los clientes salgan a Internet.
+
+### 9.1. En el servidor
 
 ```bash
-sudo chown root:ssl-cert /etc/ssl/private/olimpo.test.key
-sudo chmod 640 /etc/ssl/private/olimpo.test.key
-sudo chown root:root /etc/ssl/certs/olimpo.test.crt
-sudo chmod 644 /etc/ssl/certs/olimpo.test.crt
-sudo ls -l /etc/ssl/private/olimpo.test.key /etc/ssl/certs/olimpo.test.crt
+# Activar el reenvío de paquetes (ahora y tras reiniciar)
+echo "1" | sudo tee /proc/sys/net/ipv4/ip_forward
+sudo sed -i 's/^#net.ipv4.ip_forward=1/net.ipv4.ip_forward=1/' /etc/sysctl.conf
+
+# NAT: los paquetes de 192.168.57.0/24 salen por eth1 con la IP del servidor
+sudo iptables -t nat -A POSTROUTING -s 192.168.57.0/24 -o eth1 -j MASQUERADE
+
+# Ruta por defecto por la red pública en lugar del NAT de Vagrant
+sudo ip r del default via 10.0.2.2
+sudo ip r add default via 192.168.1.1      # Puerta de enlace de tu red pública
 ```
 
-| Archivo | Propietario:Grupo | Permisos | Motivo |
-|---|---|---:|---|
-| `/etc/ssl/private/olimpo.test.key` | `root:ssl-cert` | `640` (`-rw-r-----`) | Solo `root` y el grupo `ssl-cert` pueden leer la clave privada |
-| `/etc/ssl/certs/olimpo.test.crt` | `root:root` | `644` (`-rw-r--r--`) | Certificado público legible por cualquier usuario o servicio |
-
----
-
-## 8. Configuración de Apache para HTTPS (`mod_ssl` y VirtualHosts `:443`)
-
-### 8.1. Habilitar `mod_ssl`
-
-```bash
-sudo a2enmod ssl
-```
-
-### 8.2. VirtualHost HTTPS de Apolo (`files/mercurio.olimpo.test/apolo.olimpo.test.ssl.conf`)
-
-```apache
-<IfModule mod_ssl.c>
-    <VirtualHost *:443>
-        ServerAdmin webmaster@olimpo.test
-        ServerName apolo.olimpo.test
-        DocumentRoot /var/www/apolo.olimpo.test
-
-        ErrorLog ${APACHE_LOG_DIR}/apolo.olimpo.test.error.log
-        CustomLog ${APACHE_LOG_DIR}/apolo.olimpo.test.access.log combined
-
-        SSLEngine on
-        SSLCertificateFile /etc/ssl/certs/olimpo.test.crt
-        SSLCertificateKeyFile /etc/ssl/private/olimpo.test.key
-
-        <Directory /var/www/apolo.olimpo.test>
-            SSLRequireSSL
-        </Directory>
-
-        ErrorDocument 403 "You do not have permission to access apolo.olimpo.test"
-        ErrorDocument 404 /messages/404.html
-    </VirtualHost>
-</IfModule>
-```
-
-### 8.3. VirtualHost HTTPS de Atenea (`files/mercurio.olimpo.test/atenea.olimpo.test.ssl.conf`)
-
-```apache
-<IfModule mod_ssl.c>
-    <VirtualHost *:443>
-        ServerAdmin webmaster@olimpo.test
-        ServerName atenea.olimpo.test
-        DocumentRoot /var/www/atenea.olimpo.test
-
-        ErrorLog ${APACHE_LOG_DIR}/atenea.olimpo.test.error.log
-        CustomLog ${APACHE_LOG_DIR}/atenea.olimpo.test.access.log combined
-
-        SSLEngine on
-        SSLCertificateFile /etc/ssl/certs/olimpo.test.crt
-        SSLCertificateKeyFile /etc/ssl/private/olimpo.test.key
-
-        <Directory /var/www/atenea.olimpo.test>
-            SSLRequireSSL
-            Options -Indexes
-        </Directory>
-
-        ErrorDocument 403 "You do not have permission to access atenea.olimpo.test"
-        ErrorDocument 404 /messages/404.html
-    </VirtualHost>
-</IfModule>
-```
-
-### 8.4. Directivas clave
-
-| Directiva | Función |
+| Elemento | Significado |
 |---|---|
-| `SSLEngine on` | Activa el cifrado TLS en el VirtualHost |
-| `SSLCertificateFile` | Ruta al certificado público X.509 (`/etc/ssl/certs/olimpo.test.crt`) |
-| `SSLCertificateKeyFile` | Ruta a la clave privada (`/etc/ssl/private/olimpo.test.key`) |
-| `SSLRequireSSL` | Exige conexión SSL/TLS para acceder al directorio |
-| `Options -Indexes` | Impide listar el contenido de la carpeta cuando no existe `index.html` (devuelve `403`) |
+| `ip_forward = 1` | El kernel reenvía paquetes entre interfaces (actúa como router) |
+| `-t nat -A POSTROUTING` | Regla en la tabla NAT, al salir el paquete |
+| `-s 192.168.57.0/24 -o eth1` | Solo el tráfico de la red interna que sale por la interfaz pública |
+| `MASQUERADE` | Sustituye la IP de origen por la de `eth1` |
+
+### 9.2. En los clientes
+
+```bash
+sudo ip r del default via 10.0.2.2
+sudo ip r add default via 192.168.57.10
+```
+
+### 9.3. Comprobar
+
+En el servidor:
+
+```bash
+cat /proc/sys/net/ipv4/ip_forward              # 1
+sudo iptables -t nat -L POSTROUTING -n -v      # MASQUERADE  all  --  *  eth1  192.168.57.0/24
+ip r                                           # default via <gateway público> dev eth1
+```
+
+En `c1` y `printer`:
+
+```bash
+ip r                     # default via 192.168.57.10 dev eth1
+ping -c 3 8.8.8.8        # Salida a la red pública
+ping -c 3 google.com     # Además, resolución DNS
+```
+
+> Las rutas y la regla de `iptables` **no son persistentes**. Tras un reinicio se vuelven a aplicar con `vagrant reload --provision` o `vagrant provision`.
 
 ---
 
-## 9. Redirección automática de HTTP (`80`) a HTTPS (`443`)
+## 10. Automatización completa (`server.sh` y `client.sh`)
 
-### 9.1. Apolo (`files/mercurio.olimpo.test/apolo.olimpo.test.conf`)
+Vagrant monta la carpeta del proyecto en `/vagrant`, por eso los scripts copian los ficheros desde `/vagrant/config/`.
 
-```apache
-<VirtualHost *:80>
-    ServerName apolo.olimpo.test
-    Redirect / https://apolo.olimpo.test/
-</VirtualHost>
-```
-
-### 9.2. Atenea (`files/mercurio.olimpo.test/atenea.olimpo.test.conf`)
-
-```apache
-<VirtualHost *:80>
-    ServerName atenea.olimpo.test
-    Redirect / https://atenea.olimpo.test/
-</VirtualHost>
-```
-
-### 9.3. Copiar configuraciones, habilitar sitios y recargar Apache
+### 10.1. `server.sh`
 
 ```bash
-sudo cp /vagrant/files/mercurio.olimpo.test/*.conf /etc/apache2/sites-available/
-sudo a2ensite apolo.olimpo.test.conf apolo.olimpo.test.ssl.conf
-sudo a2ensite atenea.olimpo.test.conf atenea.olimpo.test.ssl.conf
-sudo apache2ctl configtest
-sudo systemctl reload apache2
+#!/bin/bash
+# Provisioning of the DHCP server. Runs automatically with "vagrant up server".
+set -eux
+
+PUBLIC_IF="eth1"                 # adapter in the public network
+INTERNAL_NET="192.168.57.0/24"   # internal network (intnet)
+PUBLIC_GW="192.0.2.1"            # REPLACE with the gateway of your public network
+
+export DEBIAN_FRONTEND=noninteractive
+
+# 1. Install the DHCP service (and iptables for the NAT)
+apt-get update
+apt-get install -y isc-dhcp-server iptables
+
+# 2. Interface where the service listens (INTERFACESv4="eth2")
+cp /vagrant/config/isc-dhcp-server /etc/default/isc-dhcp-server
+
+# 3. Backup of the original file and our configuration
+[ -f /etc/dhcp/dhcpd.conf.bak ] || cp /etc/dhcp/dhcpd.conf /etc/dhcp/dhcpd.conf.bak
+cp /vagrant/config/dhcpd.conf /etc/dhcp/dhcpd.conf
+
+# 4. Check the syntax and start the service
+dhcpd -t -cf /etc/dhcp/dhcpd.conf
+systemctl enable isc-dhcp-server
+systemctl restart isc-dhcp-server
+
+# 5. IP forwarding (now and after a reboot)
+echo "1" > /proc/sys/net/ipv4/ip_forward
+sed -i 's/^#net.ipv4.ip_forward=1/net.ipv4.ip_forward=1/' /etc/sysctl.conf
+
+# 6. NAT of the internal network through the public adapter (only once)
+iptables -t nat -C POSTROUTING -s "$INTERNAL_NET" -o "$PUBLIC_IF" -j MASQUERADE 2>/dev/null \
+  || iptables -t nat -A POSTROUTING -s "$INTERNAL_NET" -o "$PUBLIC_IF" -j MASQUERADE
+
+# 7. Default route through the public network instead of the Vagrant NAT
+ip r del default via 10.0.2.2 || true
+ip r replace default via "$PUBLIC_GW" dev "$PUBLIC_IF"
+
+ip r
+systemctl --no-pager status isc-dhcp-server
 ```
 
----
-
-## 10. Validación con `curl`, Hurl y navegador
-
-### 10.1. Pruebas desde terminal (`mercurio`)
+### 10.2. `client.sh`
 
 ```bash
-# Redirección HTTP -> HTTPS (debe devolver HTTP/1.1 302 Found y Location: https://...)
-curl -I http://apolo.olimpo.test/
-curl -I http://atenea.olimpo.test/
+#!/bin/bash
+# Provisioning of the clients (c1 and printer). Runs automatically with "vagrant up".
+set -eux
 
-# Seguir la redirección hasta destino HTTPS (-k acepta autofirmado, -L sigue Location)
-curl -IkL [http://apolo.olimpo.test/apolo.html](http://apolo.olimpo.test/apolo.html)
-curl -IkL [http://atenea.olimpo.test/atenea.html](http://atenea.olimpo.test/atenea.html)
+SERVER_IP="192.168.57.10"   # the DHCP server is also the router of intnet
 
-# Comprobación directa sobre HTTPS
-curl -Ik https://apolo.olimpo.test/
-curl -Ik https://atenea.olimpo.test/
+# Default route through the server instead of the Vagrant NAT
+ip r del default via 10.0.2.2 || true
+ip r replace default via "$SERVER_IP" dev eth1
+
+ip a show eth1
+ip r
+echo "Client ready"
 ```
 
-### 10.2. Batería de pruebas `weblab-3.hurl`
+### 10.3. Detalles del script
 
-```hurl
-# 1. HTTP to HTTPS redirect on apolo.olimpo.test
-GET http://apolo.olimpo.test/
-HTTP 302
-[Asserts]
-header "Location" == "https://apolo.olimpo.test/"
+| Elemento | Para qué sirve |
+|---|---|
+| `set -eux` | `-e` para al primer error, `-u` falla con variables sin definir, `-x` muestra cada comando |
+| `DEBIAN_FRONTEND=noninteractive` | `apt-get` no se queda esperando respuestas |
+| `[ -f … ] \|\| cp …` | Solo crea el `.bak` la primera vez (no sobrescribe el original al reaprovisionar) |
+| `dhcpd -t` | Si la configuración tiene errores, el aprovisionamiento se detiene y lo indica |
+| `iptables -C … \|\| iptables -A …` | Comprueba si la regla existe antes de añadirla, para no duplicarla |
+| `ip r replace` | Crea la ruta por defecto o la sustituye si ya existe |
+| `\|\| true` | Evita que `set -e` pare el script si la ruta a borrar no existe |
 
-# 2. HTTP to HTTPS redirect on atenea.olimpo.test
-GET http://atenea.olimpo.test/
-HTTP 302
-[Asserts]
-header "Location" == "https://atenea.olimpo.test/"
-
-# 3. Direct HTTPS access to apolo.olimpo.test directory index
-GET https://apolo.olimpo.test/
-HTTP 200
-[Asserts]
-body contains "apolo.html"
-body contains "apolo1.txt"
-
-# 4. Direct HTTPS access to apolo.html
-GET [https://apolo.olimpo.test/apolo.html](https://apolo.olimpo.test/apolo.html)
-HTTP 200
-[Asserts]
-body contains "Apolo"
-
-# 5. Direct HTTPS access to atenea.olimpo.test root (403 Forbidden due to -Indexes)
-GET https://atenea.olimpo.test/
-HTTP 403
-[Asserts]
-body contains "You do not have permission to access atenea.olimpo.test"
-
-# 6. Direct HTTPS access to atenea.html
-GET [https://atenea.olimpo.test/atenea.html](https://atenea.olimpo.test/atenea.html)
-HTTP 200
-[Asserts]
-body contains "Atenea"
-
-# 7. Custom 404 page over HTTPS on apolo
-GET [https://apolo.olimpo.test/nonexistent-page.html](https://apolo.olimpo.test/nonexistent-page.html)
-HTTP 404
-[Asserts]
-body contains "404"
-
-# 8. Custom 404 page over HTTPS on atenea
-GET [https://atenea.olimpo.test/nonexistent-page.html](https://atenea.olimpo.test/nonexistent-page.html)
-HTTP 404
-[Asserts]
-body contains "404"
-```
-
-Ejecución en PowerShell (Windows):
+### 10.4. Validación limpia desde cero
 
 ```powershell
-hurl --test --insecure weblab-3.hurl
-```
-
-### 10.3. Comprobación desde navegador en Windows
-
-1. Añadir la resolución temporal al archivo `C:\Windows\System32\drivers\etc\hosts` (en PowerShell como Administrador):
-   ```powershell
-   Add-Content -Path "$env:SystemRoot\System32\drivers\etc\hosts" -Value "`n192.168.57.11 apolo.olimpo.test atenea.olimpo.test"
-   ```
-2. Abrir `https://apolo.olimpo.test` y `https://atenea.olimpo.test/atenea.html`.
-3. Aceptar la advertencia de seguridad por certificado autofirmado (*Configuración avanzada $\rightarrow$ Continuar*).
-4. Eliminar la línea añadida en `hosts` al terminar la práctica o el examen.
-
----
-
-## 11. Automatización completa (`apache2-provision.sh`)
-
-```bash
-#
-# Install and configure UFW firewall (SSH, HTTP, and HTTPS) and SSL tools
-#
-
-apt-get update
-apt-get install -y ufw openssl ssl-cert
-ufw allow ssh
-ufw allow 80/tcp
-ufw allow 443/tcp
-ufw --force enable
-
-#
-# Enable Apache SSL module
-#
-
-a2enmod ssl
-
-#
-# Generate self-signed SSL certificate with SAN (*.olimpo.test) if not present
-#
-
-if [ ! -f /etc/ssl/certs/olimpo.test.crt ]; then
-  openssl req -x509 -nodes -days 365 -newkey rsa:2048 \
-    -keyout /etc/ssl/private/olimpo.test.key \
-    -out /etc/ssl/certs/olimpo.test.crt \
-    -config /vagrant/files/mercurio.olimpo.test/olimpo.cnf
-fi
-
-chown root:ssl-cert /etc/ssl/private/olimpo.test.key
-chmod 640 /etc/ssl/private/olimpo.test.key
-chown root:root /etc/ssl/certs/olimpo.test.crt
-chmod 644 /etc/ssl/certs/olimpo.test.crt
-
-#
-# Copy Apache configuration files (HTTP redirects + HTTPS virtual hosts)
-#
-
-cp -v /vagrant/files/mercurio.olimpo.test/apache2.conf /etc/apache2/
-cp -v /vagrant/files/mercurio.olimpo.test/apolo.olimpo.test.conf /etc/apache2/sites-available/
-cp -v /vagrant/files/mercurio.olimpo.test/apolo.olimpo.test.ssl.conf /etc/apache2/sites-available/
-cp -v /vagrant/files/mercurio.olimpo.test/atenea.olimpo.test.conf /etc/apache2/sites-available/
-cp -v /vagrant/files/mercurio.olimpo.test/atenea.olimpo.test.ssl.conf /etc/apache2/sites-available/
-
-#
-# Enable HTTP and HTTPS virtual hosts
-#
-
-a2ensite apolo.olimpo.test.conf apolo.olimpo.test.ssl.conf
-a2ensite atenea.olimpo.test.conf atenea.olimpo.test.ssl.conf
-
-#
-# Test configuration and restart the service
-#
-
-apache2ctl configtest
-systemctl restart apache2
+vagrant destroy -f
+vagrant up
+vagrant ssh server -c "systemctl is-active isc-dhcp-server; sudo cat /var/lib/dhcp/dhcpd.leases"
+vagrant ssh c1 -c "ip -br a show eth1; ip r; ping -c 3 8.8.8.8"
+vagrant ssh printer -c "ip -br a show eth1; ip r; ping -c 3 8.8.8.8"
 ```
 
 ---
 
-## 12. Diagnóstico rápido de errores
+## 11. Diagnóstico rápido de errores
 
 | Síntoma / Error | Causa habitual | Solución inmediata |
 |---|---|---|
-| `curl: (6) Could not resolve host` en `web` | DHCP sobrescribió `/etc/resolv.conf` o `bind9` está parado en `dns` | En `web`: `sudo cp /vagrant/files/mercurio.olimpo.test/resolv.conf /etc/resolv.conf`. Si `dig @192.168.57.10` da `connection refused`, ejecutar `vagrant provision dns` en Windows |
-| `DNS_PROBE_FINISHED_NXDOMAIN` en el navegador de Windows | Windows no consulta el DNS de Vagrant o Chrome usa DNS seguro | Añadir `192.168.57.11 apolo.olimpo.test atenea.olimpo.test` a `C:\Windows\System32\drivers\etc\hosts` y desactivar *Usar DNS seguro* en Chrome si persiste |
-| `Can't open "olimpo.cnf" for reading` | Ruta relativa incorrecta o finales de línea CRLF | Usar ruta completa `/vagrant/files/mercurio.olimpo.test/olimpo.cnf` y guardar el archivo en **LF** |
-| `apache2ctl configtest` falla por certificado inexistente | Se activó `.ssl.conf` antes de crear `.crt` y `.key` | Ejecutar primero `openssl req -x509 ...` y después `apache2ctl configtest` |
-| `ufw allow "Apache Full"` falla | Perfil de aplicación inexistente en Debian 12 | Abrir puertos explícitos: `sudo ufw allow 80/tcp` y `sudo ufw allow 443/tcp` |
-| Advertencia «La conexión no es privada» en el navegador | Certificado autofirmado no emitido por CA pública | Comportamiento normal en laboratorio: verificar que el certificado es `*.olimpo.test` y aceptar el riesgo |
+| `isc-dhcp-server.service: Failed` justo tras instalar | No hay `subnet` para la interfaz de escucha | Es normal; configurar `dhcpd.conf` y reiniciar el servicio |
+| `No subnet declaration for eth2` | Falta la declaración `subnet 192.168.57.0` o la IP de `eth2` no es de esa red | Revisar `dhcpd.conf` e `ip a` en el servidor |
+| `Not configured to listen on any interfaces!` | `INTERFACESv4` vacío o con un nombre de interfaz que no existe | Poner `INTERFACESv4="eth2"` en `/etc/default/isc-dhcp-server` |
+| `dhcpd -t` muestra un error con número de línea | Falta un `;` o una llave `}` en `dhcpd.conf` | Corregir la línea indicada y repetir `dhcpd -t` |
+| El cliente se queda en `DHCPDISCOVER` sin respuesta | El servidor no está arrancado o no están en la misma red interna | `vagrant up server` primero; comprobar `virtualbox__intnet: "intnet"` en las tres máquinas |
+| El cliente tiene **dos IPs** en `eth1` | Se pidió una concesión nueva sin liberar la anterior | `sudo dhclient -r eth1` antes de `sudo dhclient -v eth1` |
+| `printer` no recibe `192.168.57.111` | La MAC del `Vagrantfile` no coincide con la de `dhcpd.conf` | Comparar `ip link show eth1` con `hardware ethernet` |
+| Los clientes no hacen ping a `8.8.8.8` | `ip_forward = 0`, falta la regla NAT o la ruta por defecto | Revisar la sección 9.3 y ejecutar `vagrant provision` |
+| Ping a `8.8.8.8` funciona pero no a `google.com` | Los DNS `10.0.0.2` / `4.4.4.4` no responden desde tu red | Comprobar con `cat /etc/resolv.conf` y probar `ping` a una IP |
+| `$'\r': command not found` al aprovisionar | Scripts guardados con finales de línea CRLF | Guardar `server.sh` y `client.sh` con LF |
+| Tras `vagrant reload` no hay Internet en los clientes | Las rutas y la regla NAT no son persistentes | `vagrant reload --provision` |
 
 ---
 
-## 13. Chuleta de comandos por máquina
+## 12. Chuleta de comandos por máquina
 
 ### En Windows (PowerShell)
 
@@ -544,38 +574,43 @@ systemctl restart apache2
 vagrant validate
 vagrant up
 vagrant status
-vagrant provision web
+vagrant provision server
+vagrant reload --provision
 vagrant destroy -f
-hurl --test --insecure weblab-3.hurl
 ```
 
-### En `dns` (`ns1.olimpo.test`)
+### En `server`
 
 ```bash
-sudo systemctl status named
-sudo named-checkconf
-sudo named-checkzone olimpo.test /var/lib/bind/olimpo.test.dns
-sudo named-checkzone 57.168.192.in-addr.arpa /var/lib/bind/192.168.57.dns
+# Interfaces y servicio
+ip a
+sudo systemctl status isc-dhcp-server.service
+sudo systemctl restart isc-dhcp-server.service
+sudo journalctl -xeu isc-dhcp-server.service
+
+# Configuración
+sudo nano /etc/dhcp/dhcpd.conf
+cat /etc/default/isc-dhcp-server
+sudo dhcpd -t
+sudo ss -lun
+
+# Concesiones y log
+sudo cat /var/lib/dhcp/dhcpd.leases
+sudo grep -a dhcpd /var/log/syslog | tail -n 20
+
+# Enrutamiento y NAT
+cat /proc/sys/net/ipv4/ip_forward
+sudo iptables -t nat -L POSTROUTING -n -v
+ip r
 ```
 
-### En `web` (`mercurio.olimpo.test`)
+### En `c1` y `printer`
 
 ```bash
-# UFW
-sudo ufw status verbose
-
-# Certificado y permisos
-sudo openssl x509 -in /etc/ssl/certs/olimpo.test.crt -noout -text | grep -A 2 "Subject Alternative Name"
-sudo ls -l /etc/ssl/private/olimpo.test.key /etc/ssl/certs/olimpo.test.crt
-
-# Apache
-sudo apache2ctl configtest
-sudo apache2ctl -S
-sudo systemctl reload apache2
-
-# Pruebas HTTP/HTTPS
-curl -I http://apolo.olimpo.test/
-curl -I http://atenea.olimpo.test/
-curl -Ik https://apolo.olimpo.test/
-curl -Ik https://atenea.olimpo.test/
+sudo dhclient -r eth1
+sudo dhclient -v eth1
+ip a show eth1
+ip r
+ping -c 3 8.8.8.8
+ping -c 3 google.com
 ```
